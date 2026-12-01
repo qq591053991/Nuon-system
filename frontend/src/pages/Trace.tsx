@@ -86,9 +86,13 @@ function SerialResult({ d }: { d: Rec }) {
   const reworks = records.filter((r) => r.is_rework).length;
   const ng = s.status === 'NG' || s.status === 'SCRAPPED';
   const side = keyParts.length > 0 || ncrs.length > 0;
+  const subLots = materials.filter((r) => (r.level ?? 1) > 1).length;
 
   const steps = [
-    { title: '来料批次', description: `${materials.length} 个物料批次`, status: materials.length ? 'finish' : 'wait', icon: <InboxOutlined /> },
+    {
+      title: '来料批次', description: `${materials.length - subLots} 个物料批次${subLots ? `（下级 ${subLots}）` : ''}`,
+      status: materials.length ? 'finish' : 'wait', icon: <InboxOutlined />,
+    },
     { title: '生产工单', description: wo.no, status: 'finish', icon: <ToolOutlined /> },
     {
       title: '工序 / 测试',
@@ -105,20 +109,51 @@ function SerialResult({ d }: { d: Rec }) {
     { title: '发货', description: sh ? sh.customer_name : '尚未发货', status: sh ? 'finish' : 'wait', icon: <CarOutlined /> },
   ] as const;
 
+  const inHouse = (r: Rec) => (r.produced_by?.length ?? 0) > 0;
   const matColumns: TableColumnsType<Rec> = [
     {
-      title: '物料', key: 'm', width: 220,
-      render: (_, r) => <MaterialCell code={r.material_code} name={r.material_name} extra={r.customer_supplied ? <CsTag /> : undefined} />,
+      title: '物料', key: 'm', width: 260,
+      render: (_, r) => {
+        const lv = r.level ?? 1;
+        const tags = (
+          <>
+            {r.customer_supplied && <CsTag />}
+            {inHouse(r) && <Tag color="blue" style={{ marginInlineEnd: 0 }}>自制</Tag>}
+            {!inHouse(r) && ['SEMI', 'FINISHED'].includes(r.category) && (
+              <Tooltip title="这批半成品不是本系统工单生产的（期初或外购/委外入库），系统中没有它所用物料的批次记录">
+                <Tag color="orange" style={{ marginInlineEnd: 0 }}>无下级记录</Tag>
+              </Tooltip>
+            )}
+          </>
+        );
+        return (
+          <div style={{ display: 'flex', gap: 6, paddingLeft: (lv - 1) * 20 }}>
+            {lv > 1 && <Typography.Text type="secondary">└</Typography.Text>}
+            <MaterialCell code={r.material_code} name={r.material_name} extra={tags} />
+          </div>
+        );
+      },
     },
     { title: '批号', dataIndex: 'lot_no', width: 120, render: (v, r) => <LotLink code={r.material_code} lot={v} /> },
     {
-      title: <Tooltip title="整张工单领用该批次的数量（不是单台用量）">工单领用量</Tooltip>, dataIndex: 'qty', width: 90, align: 'right', render: (v) => fmtQty(v),
+      title: <Tooltip title="领用该批次的整张工单的数量（不是单台用量）。下级行是生产上一行半成品的工单的领用量">工单领用量</Tooltip>,
+      dataIndex: 'qty', width: 110, align: 'right',
+      render: (v, r) => (
+        <div style={{ lineHeight: 1.35 }}>
+          <div>{fmtQty(v)}</div>
+          {(r.level ?? 1) > 1 && <Link className="mono" style={{ fontSize: 12 }} to={`/mes/work-orders/${r.wo_id}`}>{r.wo_no}</Link>}
+        </div>
+      ),
     },
     {
       title: '供应商 / 原厂批号', key: 'sup', width: 190,
       render: (_, r) => (
         <div style={{ lineHeight: 1.35 }}>
-          <div>{r.supplier_name || (r.customer_supplied ? '客户提供' : '-')}</div>
+          <div>
+            {inHouse(r)
+              ? <span>本厂生产 {(r.produced_by as Rec[]).map((p) => <Link key={p.id} className="mono" to={`/mes/work-orders/${p.id}`}>{p.no} </Link>)}</span>
+              : r.supplier_name || (r.customer_supplied ? '客户提供' : '-')}
+          </div>
           {r.supplier_lot && <Typography.Text type="secondary" className="mono" style={{ fontSize: 12 }}>{r.supplier_lot}</Typography.Text>}
         </div>
       ),
@@ -139,7 +174,9 @@ function SerialResult({ d }: { d: Rec }) {
           <span className="mono">{r.iqc_no}</span>
           <StatusTag dict="insp_status" value={r.iqc_status} />
         </Space>
-      ) : <Typography.Text type="secondary">免检 / 期初</Typography.Text>),
+      ) : inHouse(r)
+        ? <Link to={`/quality/dhr/${(r.produced_by as Rec[])[0].id}`}><AuditOutlined /> 查看 DHR</Link>
+        : <Typography.Text type="secondary">免检 / 期初</Typography.Text>),
     },
   ];
 
@@ -233,8 +270,10 @@ function SerialResult({ d }: { d: Rec }) {
       </Row>
 
       <Card size="small" title={<SectionTitle icon={<InboxOutlined />} extra={<Tag>{materials.length}</Tag>}>所用物料批次</SectionTitle>}>
-        <Table rowKey={(r) => `${r.material_id}-${r.lot_no}`} size="small" columns={matColumns} dataSource={materials} pagination={false} scroll={{ x: 'max-content' }} />
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>按工单已过账领料汇总；点击批号可查看该批次影响的全部产品（正向追溯）。</Typography.Text>
+        <Table rowKey={(r) => `${r.wo_id}-${r.material_id}-${r.lot_no}`} size="small" columns={matColumns} dataSource={materials} pagination={false} scroll={{ x: 'max-content' }} />
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          按工单已过账领料汇总；本厂生产的半成品批次下方缩进列出它所用的物料批次（逐级展开）。点击批号可查看该批次影响的全部产品（正向追溯）。
+        </Typography.Text>
       </Card>
 
       <Row gutter={[16, 16]}>
@@ -459,8 +498,22 @@ function LotResult({ d }: { d: Rec }) {
   const wos: Rec[] = d.work_orders || [];
   const customers: Rec[] = [...(d.customers || [])].sort((a, b) => b.qty - a.qty);
   const serials: Rec[] = d.serials || [];
+  const derived: Rec[] = d.derived_lots || [];
+  const derivedStock: number = sum.derived_stock_qty || 0;
   const stockQty = stock.reduce((s, r) => s + (r.qty || 0), 0);
   const inFactory = sum.serials - sum.shipped;
+  /** 第 2 级起：经由哪个半成品批次用到本批次 */
+  const viaText = (r: Rec) => ((r.level ?? 1) > 1 ? `经 ${r.via_material_code} 批 ${r.via_lot_no}` : '直接领用');
+  /** 按批发货（不带序列号）：本批次（第 0 级）或下游批次直接发给客户 */
+  const lotShips: Rec[] = d.lot_shipments || [];
+  const lotShipText = (r: Rec) => (r.level ? `下游第 ${r.level} 级批次按批发货` : '本批次按批发货');
+  const anyShipped = sum.shipped > 0 || lotShips.length > 0;
+  const shippedText = [sum.shipped ? `${sum.shipped} 台` : '', lotShips.length ? `按批发货 ${lotShips.length} 笔` : ''].filter(Boolean).join(' + ');
+  const freezeText = [
+    stockQty ? `该批次剩余库存（在库 ${fmtQty(stockQty)}）` : '',
+    derivedStock ? `下游半成品 / 成品批次（在库 ${fmtQty(derivedStock)}）` : '',
+    inFactory > 0 ? `在厂的 ${inFactory} 台产品` : '',
+  ].filter(Boolean).join('、');
   const empty = !receipts.length && !stock.length && !wos.length;
 
   const shownSerials = useMemo(
@@ -495,7 +548,19 @@ function LotResult({ d }: { d: Rec }) {
     { title: '工单号', dataIndex: 'no', render: (v, r) => <Link to={`/mes/work-orders/${r.id}`}><b>{v}</b></Link> },
     { title: '产品', key: 'p', render: (_, r) => <MaterialCell code={r.product_code} name={r.product_name} /> },
     { title: '生产批号', dataIndex: 'lot_no', render: (v, r) => <LotLink code={r.product_code} lot={v} /> },
-    { title: '本批用量', dataIndex: 'issued_qty', align: 'right', render: (v) => (v ? fmtQty(v) : <Typography.Text type="secondary">本批产品</Typography.Text>) },
+    {
+      title: <Tooltip title="第 1 级：直接领用本批次；第 2 级起：领用了含本批次物料的半成品批次">关联方式</Tooltip>, key: 'via',
+      render: (_, r) => (r.relation === 'PRODUCED' ? <Tag style={{ marginInlineEnd: 0 }}>生产本批</Tag> : (r.level ?? 1) > 1 ? (
+        <Space size={4} wrap>
+          <Tag color="purple" style={{ marginInlineEnd: 0 }}>第 {r.level} 级</Tag>
+          <span>经 <span className="mono">{r.via_material_code}</span> 批 <LotLink code={r.via_material_code} lot={r.via_lot_no} /></span>
+        </Space>
+      ) : <Tag color="blue" style={{ marginInlineEnd: 0 }}>直接领用</Tag>),
+    },
+    {
+      title: <Tooltip title="直接领用为本批次的数量；第 2 级起为所经半成品批次的领用量">领用量</Tooltip>, dataIndex: 'issued_qty', align: 'right',
+      render: (v, r) => (r.relation === 'PRODUCED' ? <Typography.Text type="secondary">-</Typography.Text> : fmtQty(v)),
+    },
     { title: '工单状态', dataIndex: 'status', render: (v) => <StatusTag dict="wo_status" value={v} /> },
     { title: '序列号', dataIndex: 'serial_count', align: 'right' },
     {
@@ -506,6 +571,10 @@ function LotResult({ d }: { d: Rec }) {
   const snColumns: TableColumnsType<Rec> = [
     { title: '序列号', dataIndex: 'sn', fixed: 'left', render: (v) => <SnLink sn={v} /> },
     { title: '工单', dataIndex: 'wo_no' },
+    {
+      title: '关联方式', key: 'via',
+      render: (_, r) => ((r.level ?? 1) > 1 ? <Typography.Text style={{ fontSize: 12 }}>{viaText(r)}</Typography.Text> : <Typography.Text type="secondary">直接</Typography.Text>),
+    },
     { title: '状态', dataIndex: 'status', render: (v) => <StatusTag dict="sn_status" value={v} /> },
     { title: '库位', dataIndex: 'location_code', render: (v, r) => (r.shipment_no ? '-' : v ? <span className="mono">{v}</span> : '-') },
     {
@@ -520,12 +589,18 @@ function LotResult({ d }: { d: Rec }) {
     { title: '发货日期', dataIndex: 'ship_date', render: (v) => fmtDate(v) },
   ];
 
-  /** 召回清单（Excel）：已发货在前、在厂在后；含 UDI、生产批号、客户联系人 */
-  const recallRows = [...serials].sort((a, b) => Number(!a.shipment_no) - Number(!b.shipment_no) || String(a.customer_name ?? '').localeCompare(String(b.customer_name ?? '')) || a.sn.localeCompare(b.sn));
+  /** 召回清单（Excel）：每行一台（序列号）或一笔按批发货；已发货在前、在厂在后；含 UDI、生产批号、客户联系人 */
+  const recallRows: Rec[] = [
+    ...serials.map((s): Rec => ({ ...s, qty: 1 })),
+    ...lotShips.map((r): Rec => ({ ...r, kind: 'LOT', sn: '', product_code: r.material_code, product_name: r.material_name })),
+  ].sort((a, b) => Number(!a.shipment_no) - Number(!b.shipment_no) || String(a.customer_name ?? '').localeCompare(String(b.customer_name ?? '')) || String(a.sn).localeCompare(String(b.sn)));
   const recallColumns: ExportColumn[] = [
-    { title: '去向', value: (r) => (r.shipment_no ? '已发货' : '在厂') }, { title: '序列号', key: 'sn' }, { title: 'UDI（GS1）', key: 'udi', width: 48 },
-    { title: '产品编码', key: 'product_code' }, { title: '产品名称', key: 'product_name' }, { title: '生产批号', key: 'lot_no' }, { title: '工单', key: 'wo_no' },
-    { title: '状态', value: (r) => dictLabel('sn_status', r.status) }, { title: `含本批次（${m.code} ${d.lot_no}）关键件`, value: (r) => (r.key_part_bound ? '是' : '') },
+    { title: '去向', value: (r) => (r.kind === 'LOT' ? '已发货（按批）' : r.shipment_no ? '已发货' : '在厂') }, { title: '序列号', key: 'sn' }, { title: 'UDI（GS1）', key: 'udi', width: 48 },
+    { title: '产品编码', key: 'product_code' }, { title: '产品名称', key: 'product_name' }, { title: '生产批号', key: 'lot_no' },
+    { title: '数量', key: 'qty', type: 'number' }, { title: '单位', value: (r) => (r.kind === 'LOT' ? r.uom : '台') }, { title: '工单', key: 'wo_no' },
+    { title: '关联方式', value: (r) => (r.kind === 'LOT' ? lotShipText(r) : viaText(r)), width: 36 },
+    { title: '状态', value: (r) => (r.kind === 'LOT' ? '按批发货' : dictLabel('sn_status', r.status)) },
+    { title: `含本批次（${m.code} ${d.lot_no}）关键件`, value: (r) => (r.key_part_bound ? '是' : '') },
     { title: '在厂库位', key: 'location_code' }, { title: '发货单', key: 'shipment_no' }, { title: '发货日期', key: 'ship_date', type: 'date' }, { title: '运单号', key: 'tracking_no' },
     { title: '客户', key: 'customer_name' }, { title: '国家/地区', key: 'customer_country' }, { title: '联系人', key: 'customer_contact' },
     { title: '电话', key: 'customer_phone' }, { title: '邮箱', key: 'customer_email' }, { title: '地址', key: 'customer_address', width: 40 },
@@ -543,28 +618,41 @@ function LotResult({ d }: { d: Rec }) {
             {m.spec && <div><Typography.Text type="secondary">{m.spec}</Typography.Text></div>}
           </div>
           <Space className="no-print">
-            {serials.length > 0
-              ? <ExportButton rows={recallRows} columns={recallColumns} filename={`召回清单_${m.code}_${d.lot_no}`} title={`召回清单：${m.code} ${m.name} 批号 ${d.lot_no}（已发货 ${sum.shipped} 台 / 在厂 ${inFactory} 台）`} text="导出召回清单" />
+            {recallRows.length > 0
+              ? (
+                <ExportButton
+                  rows={recallRows}
+                  columns={recallColumns}
+                  filename={`召回清单_${m.code}_${d.lot_no}`}
+                  title={`召回清单：${m.code} ${m.name} 批号 ${d.lot_no}（已发货 ${shippedText || '0 台'} / 在厂 ${inFactory} 台）`}
+                  text="导出召回清单"
+                />
+              )
               : <Button icon={<DownloadOutlined />} disabled>导出召回清单</Button>}
             <QPrintButton title={`召回范围评估 · ${m.code} 批号 ${d.lot_no}`} text="打印报告" />
           </Space>
         </div>
         <Row gutter={[12, 12]}>
-          <Col xs={12} md={6}>{kpi('涉及工单', sum.work_orders, <ToolOutlined />)}</Col>
+          <Col xs={12} md={6}>{kpi('涉及工单', sum.work_orders, <ToolOutlined />, false, sum.levels > 1 ? `经半成品共 ${sum.levels} 级` : undefined)}</Col>
           <Col xs={12} md={6}>{kpi('涉及序列号', sum.serials, <BarcodeOutlined />, false, inFactory > 0 ? `在厂 ${inFactory} 台` : undefined)}</Col>
-          <Col xs={12} md={6}>{kpi('已发货台数', sum.shipped, <CarOutlined />, sum.shipped > 0)}</Col>
+          <Col xs={12} md={6}>{kpi('已发货台数', sum.shipped, <CarOutlined />, anyShipped, lotShips.length ? `另按批发货 ${lotShips.length} 笔` : undefined)}</Col>
           <Col xs={12} md={6}>{kpi('涉及客户', sum.customers, <AimOutlined />, sum.customers > 0)}</Col>
         </Row>
         <div style={{ marginTop: 16 }}>
-          {sum.shipped > 0 ? (
+          {anyShipped ? (
             <Alert
               type="error"
               showIcon
-              message={<b>召回范围：{sum.shipped} 台已发往 {sum.customers} 个客户</b>}
-              description={`建议立即冻结该批次剩余库存${stockQty ? `（在库 ${fmtQty(stockQty)}）` : ''}及在厂的 ${inFactory} 台产品，按下方“涉及客户 / 序列号”清单通知客户（可导出），并开具 NCR / CAPA。`}
+              message={<b>召回范围：{shippedText}已发往 {sum.customers} 个客户</b>}
+              description={`${freezeText ? `建议立即冻结${freezeText}，` : '建议'}按下方“涉及客户 / 序列号 / 按批发货”清单通知客户（可导出），并开具 NCR / CAPA。`}
             />
           ) : sum.serials > 0 || sum.work_orders > 0 ? (
-            <Alert type="success" showIcon message={<b>该批次尚无成品出厂，影响范围限于厂内</b>} description={`涉及 ${sum.work_orders} 个工单、${sum.serials} 台在制/在库产品，可直接隔离处置。`} />
+            <Alert
+              type="success"
+              showIcon
+              message={<b>该批次尚无成品出厂，影响范围限于厂内</b>}
+              description={`涉及 ${sum.work_orders} 个工单、${sum.serials} 台在制/在库产品${derivedStock ? `、下游批次在库 ${fmtQty(derivedStock)}` : ''}，可直接隔离处置。`}
+            />
           ) : (
             <Alert type="info" showIcon message="该批次尚未投入生产使用" description={stockQty ? `当前在库 ${fmtQty(stockQty)}，如有质量问题可直接冻结 / 退货。` : undefined} />
           )}
@@ -600,6 +688,36 @@ function LotResult({ d }: { d: Rec }) {
         <Table rowKey="id" size="small" columns={woColumns} dataSource={wos} pagination={false} scroll={{ x: 'max-content' }} locale={{ emptyText: '该批次尚未被任何工单领用' }} />
       </Card>
 
+      {derived.length > 0 && (
+        <Card
+          size="small"
+          title={<SectionTitle icon={<NodeIndexOutlined />} extra={<Tag color={derivedStock ? 'blue' : 'default'}>在库 {fmtQty(derivedStock)}</Tag>}>下游批次（含本批次物料）</SectionTitle>}
+        >
+          <Table
+            rowKey={(r) => `${r.material_code}-${r.lot_no}`}
+            size="small"
+            dataSource={derived}
+            pagination={false}
+            scroll={{ x: 'max-content' }}
+            columns={[
+              { title: '层级', dataIndex: 'level', render: (v) => <Tag color="purple" style={{ marginInlineEnd: 0 }}>第 {v} 级</Tag> },
+              { title: '物料', key: 'm', render: (_, r) => <MaterialCell code={r.material_code} name={r.material_name} /> },
+              { title: '批号', dataIndex: 'lot_no', render: (v, r) => <LotLink code={r.material_code} lot={v} /> },
+              { title: '生产工单', dataIndex: 'wo_no', render: (v, r) => <Link className="mono" to={`/mes/work-orders/${r.wo_id}`}>{v}</Link> },
+              {
+                title: '在库', dataIndex: 'stock_qty', align: 'right',
+                render: (v, r) => (v > 0 ? (
+                  <Tooltip title={(r.stock as Rec[]).map((x) => `${x.location_code} ${dictLabel('stock_status', x.status)} ${fmtQty(x.qty)}`).join('；')}>
+                    <b style={{ color: C.warn }}>{fmtQty(v)}</b>
+                  </Tooltip>
+                ) : <Typography.Text type="secondary">0</Typography.Text>),
+              },
+            ]}
+          />
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>本批次物料做进去的半成品 / 成品批次。召回时在库部分需一并冻结；点击批号可单独追溯。</Typography.Text>
+        </Card>
+      )}
+
       <Row gutter={[16, 16]}>
         <Col xs={24} xl={8}>
           <Card size="small" title={<SectionTitle icon={<AimOutlined />} extra={<Tag color={customers.length ? 'red' : 'default'}>{customers.length}</Tag>}>涉及客户</SectionTitle>}>
@@ -609,9 +727,13 @@ function LotResult({ d }: { d: Rec }) {
                   <div key={c.customer_name}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                       <b>{c.customer_name}</b>
-                      <span><b style={{ color: C.bad }}>{c.qty}</b> 台</span>
+                      <span>
+                        {c.qty > 0 && <><b style={{ color: C.bad }}>{c.qty}</b> 台</>}
+                        {c.qty > 0 && c.lot_lines > 0 && ' · '}
+                        {c.lot_lines > 0 && <>按批 <b style={{ color: C.bad }}>{c.lot_lines}</b> 笔</>}
+                      </span>
                     </div>
-                    <Progress percent={sum.shipped ? Math.round((c.qty / sum.shipped) * 100) : 0} showInfo={false} strokeColor={C.bad} size="small" />
+                    {c.qty > 0 && <Progress percent={sum.shipped ? Math.round((c.qty / sum.shipped) * 100) : 0} showInfo={false} strokeColor={C.bad} size="small" />}
                   </div>
                 ))}
               </Space>
@@ -639,6 +761,35 @@ function LotResult({ d }: { d: Rec }) {
           </Card>
         </Col>
       </Row>
+
+      {lotShips.length > 0 && (
+        <Card size="small" title={<SectionTitle icon={<CarOutlined />} extra={<Tag color="red">{lotShips.length}</Tag>}>按批发货（无序列号）</SectionTitle>}>
+          <Table
+            rowKey={(r) => `${r.shipment_no}-${r.material_code}-${r.lot_no}`}
+            size="small"
+            dataSource={lotShips}
+            pagination={false}
+            scroll={{ x: 'max-content' }}
+            columns={[
+              {
+                title: '关联方式', dataIndex: 'level',
+                render: (v) => (v ? <Tag color="purple" style={{ marginInlineEnd: 0 }}>下游第 {v} 级</Tag> : <Tag color="blue" style={{ marginInlineEnd: 0 }}>本批次</Tag>),
+              },
+              { title: '物料', key: 'm', render: (_, r) => <MaterialCell code={r.material_code} name={r.material_name} /> },
+              { title: '批号', dataIndex: 'lot_no', render: (v, r) => <LotLink code={r.material_code} lot={v} /> },
+              { title: '数量', dataIndex: 'qty', align: 'right', render: (v, r) => <b style={{ color: C.bad }}>{fmtQty(v)} {r.uom}</b> },
+              { title: '发货单', dataIndex: 'shipment_no', render: (v) => <Link className="mono" to={`/wms/shipments?q=${encodeURIComponent(v)}`}>{v}</Link> },
+              { title: '发货日期', dataIndex: 'ship_date', render: (v) => fmtDate(v) },
+              {
+                title: '客户 / 联系人', dataIndex: 'customer_name',
+                render: (v, r) => <div><b>{v}</b>{r.customer_contact && <div><Typography.Text type="secondary" style={{ fontSize: 12 }}>{r.customer_contact} {r.customer_phone ?? ''}</Typography.Text></div>}</div>,
+              },
+              { title: '运单号', dataIndex: 'tracking_no', render: (v) => (v ? <span className="mono">{v}</span> : '-') },
+            ]}
+          />
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>不带序列号的产品（如半成品备件）按发货明细上的批号计入召回范围，已包含在导出的召回清单中。</Typography.Text>
+        </Card>
+      )}
     </Space>
   );
 }
