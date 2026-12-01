@@ -34,14 +34,19 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql://nuon:${DB_PASSWORD:-nuon_change_me}@db:5432/nuon
-      SECRET_KEY: ${SECRET_KEY:-please-set-a-long-random-secret-key-in-env-file}
+      # 未设置、仍为示例值或少于 32 位时后端拒绝启动（见 backend/src/startup-check.ts）
+      SECRET_KEY: ${SECRET_KEY:-}
       TZ_NAME: Asia/Shanghai
       SEED_ON_START: "1"
-      SEED_DEMO: ${SEED_DEMO:-1}
+      # 默认不生成演示账号与演示数据；演示服务器在 .env 中设 SEED_DEMO=1
+      SEED_DEMO: ${SEED_DEMO:-0}
       INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
       DEMO_MODE: ${DEMO_MODE:-}
       DEMO_FORCE_PASSWORD_CHANGE: ${DEMO_FORCE_PASSWORD_CHANGE:-0}
-      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      # 留空 = 不开放跨域（前端与接口同域，推荐）；不能为 *
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      # 登录 Cookie 的 Secure 标记：1 = 始终加（启用 HTTPS 后设置）/ 0 = 不加 / 留空 = 按请求是否经 HTTPS 自动判断
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
       # 附件（检验照片、COA、校准证书…）存储目录：持久卷，纳入备份
       ATTACHMENT_DIR: /app/data/attachments
       # 金蝶云星空账号登录（见 docs/kingdee-sso.md）

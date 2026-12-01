@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { get, post, TOKEN_KEY } from './api/http';
+import { http, LEGACY_TOKEN_KEY, post } from './api/http';
 
 export interface CurrentUser {
   id: number;
@@ -45,9 +45,8 @@ export function passwordDaysLeft(u: CurrentUser | null): number | null {
   return Math.ceil(ms / 86_400_000);
 }
 
-/** 登录 / 工牌登录接口的响应 */
+/** 登录接口的响应（网页端：会话写在 HttpOnly Cookie 中，响应体不含令牌） */
 export interface LoginResult {
-  access_token: string;
   token_type: string;
   user: CurrentUser;
   must_change_password?: boolean;
@@ -57,8 +56,6 @@ interface AuthCtx {
   user: CurrentUser | null;
   loading: boolean;
   login: (username: string, password: string) => Promise<CurrentUser>;
-  /** 工位终端刷工牌登录（工牌号 + PIN），成功后切换为该用户的会话 */
-  badgeLogin: (badge_no: string, pin: string) => Promise<CurrentUser>;
   /** 重新读取当前用户（如修改密码后） */
   refresh: () => Promise<CurrentUser | null>;
   logout: () => void;
@@ -68,23 +65,26 @@ interface AuthCtx {
 
 const Ctx = createContext<AuthCtx>(null as any);
 
+/** 读取当前登录用户：无会话或会话失效时返回 null（不弹错、不跳转，由路由守卫转到登录页） */
+const fetchMe = async (): Promise<CurrentUser | null> =>
+  (await http.get<CurrentUser>('/auth/me', { silent: true, noAuthRedirect: true } as any).catch(() => null))?.data ?? null;
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!localStorage.getItem(TOKEN_KEY)) {
-      setLoading(false);
-      return;
+    try {
+      localStorage.removeItem(LEGACY_TOKEN_KEY); // 旧版本存放在 localStorage 的令牌：不再使用，清除
+    } catch {
+      /* 存储不可用 */
     }
-    get<CurrentUser>('/auth/me', undefined, true)
+    fetchMe()
       .then(setUser)
-      .catch(() => localStorage.removeItem(TOKEN_KEY))
       .finally(() => setLoading(false));
   }, []);
 
   const apply = useCallback((r: LoginResult) => {
-    localStorage.setItem(TOKEN_KEY, r.access_token);
     setUser(r.user);
     return r.user;
   }, []);
@@ -105,24 +105,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return apply(r);
   }, [apply]);
 
-  const badgeLogin = useCallback(async (badge_no: string, pin: string) => apply(await post<LoginResult>('/auth/badge-login', { badge_no, pin })), [apply]);
-
   const refresh = useCallback(async () => {
-    const u = await get<CurrentUser>('/auth/me', undefined, true).catch(() => null);
+    const u = await fetchMe();
     if (u) setUser(u);
     return u;
   }, []);
 
   const logout = useCallback(() => {
     loginPassword = null;
-    localStorage.removeItem(TOKEN_KEY);
     setUser(null);
-    location.href = '/login';
+    // 由服务端清除 HttpOnly 会话 Cookie（页面脚本无法自行删除）；失败也照常回到登录页
+    post('/auth/logout', undefined, true)
+      .catch(() => undefined)
+      .finally(() => {
+        location.href = '/login';
+      });
   }, []);
 
   const can = useCallback((...perms: string[]) => !!user && perms.some((p) => user.permissions.includes(p)), [user]);
 
-  return <Ctx.Provider value={{ user, loading, login, badgeLogin, refresh, logout, can }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ user, loading, login, refresh, logout, can }}>{children}</Ctx.Provider>;
 }
 
 export const useAuth = () => useContext(Ctx);

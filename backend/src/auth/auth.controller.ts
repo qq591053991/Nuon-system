@@ -1,6 +1,7 @@
-import { Body, Controller, Get, Post, Req } from '@nestjs/common';
+import { Body, Controller, Get, Post, Req, Res } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { User as DbUser } from '@prisma/client';
+import type { Request, Response } from 'express';
 import { IsOptional, IsString } from 'class-validator';
 import { config } from '../config';
 import type { CurrentUser } from '../common/context';
@@ -11,6 +12,7 @@ import { AuthService } from './auth.service';
 import { DEMO_PASSWORD, demoPasswordUsers, isDemoMode } from './demo';
 import { checkPasswordPolicy, hashPassword, passwordChangeReason, passwordExpiresAt, passwordPolicyText, PIN_PATTERN, verifyPassword } from './password';
 import { ROLES, roleList, userPermissions } from './roles';
+import { clearSessionCookie, isWebClient, setSessionCookie } from './session-cookie';
 import { User } from './user.decorator';
 import { getCompany } from '../system/settings';
 
@@ -71,10 +73,19 @@ export function userInfo(u: UserRow, amr: TokenPayload['amr'] = 'password') {
 export class AuthController {
   constructor(private readonly db: PrismaService, private readonly jwt: JwtService, private readonly auth: AuthService) {}
 
-  private async session(u: DbUser, amr: TokenPayload['amr']) {
+  /**
+   * 签发会话。cookie = 写入办公端会话 Cookie（网页前端的密码登录/解锁），此时响应体不含令牌；
+   * 否则在响应体返回 Bearer 令牌（工牌登录、接口客户端）。
+   */
+  private async session(u: DbUser, amr: TokenPayload['amr'], cookie?: { req: Request; res: Response }) {
     const payload: TokenPayload = { sub: u.username, amr };
     const user = userInfo(u as unknown as UserRow, amr);
-    return { access_token: await this.jwt.signAsync(payload), token_type: 'bearer', user, must_change_password: user.must_change_password };
+    const token = await this.jwt.signAsync(payload);
+    if (cookie) {
+      setSessionCookie(cookie.req, cookie.res, token);
+      return { token_type: 'cookie', user, must_change_password: user.must_change_password };
+    }
+    return { access_token: token, token_type: 'bearer', user, must_change_password: user.must_change_password };
   }
 
   /** 登录页/前端布局用：金蝶登录是否启用、空闲超时、密码策略、是否演示模式 */
@@ -103,13 +114,26 @@ export class AuthController {
     };
   }
 
+  /** 账号密码登录：网页前端（X-Nuon-Client: web）写入 HttpOnly 会话 Cookie；其他客户端在响应体取 Bearer 令牌 */
   @Public()
   @Post('login')
-  async login(@Body() body: LoginDto) {
-    return this.session(await this.auth.authenticate(body.username, body.password), 'password');
+  async login(@Body() body: LoginDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const u = await this.auth.authenticate(body.username, body.password);
+    return this.session(u, 'password', isWebClient(req) ? { req, res } : undefined);
   }
 
-  /** 工位终端刷工牌登录（工牌号 + PIN）：响应与 /auth/login 相同；仅限拥有车间报工权限的启用用户 */
+  /** 退出登录：清除会话 Cookie（Bearer 令牌由客户端自行丢弃，到期失效） */
+  @Public()
+  @Post('logout')
+  logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    clearSessionCookie(req, res);
+    return { ok: true };
+  }
+
+  /**
+   * 工位终端刷工牌登录（工牌号 + PIN）：仅限拥有车间报工权限的启用用户。
+   * 始终在响应体返回 Bearer 令牌、不写 Cookie——工位上的操作员会话与终端本身的办公端会话（Cookie）并存，请求逐个显式携带操作员令牌。
+   */
   @Public()
   @Post('badge-login')
   async badgeLogin(@Body() body: BadgeLoginDto) {
@@ -130,9 +154,15 @@ export class AuthController {
   @AllowNoRole()
   @AllowExpiredPassword()
   @Post('unlock')
-  async unlock(@Body() body: UnlockDto, @User() user: CurrentUser, @Req() req: { authMethod?: TokenPayload['amr'] }) {
+  async unlock(
+    @Body() body: UnlockDto,
+    @User() user: CurrentUser,
+    @Req() req: Request & { authMethod?: TokenPayload['amr']; authVia?: 'bearer' | 'cookie' },
+    @Res({ passthrough: true }) res: Response,
+  ) {
     const u = await this.auth.unlock(user.id, body);
-    return this.session(u, req.authMethod ?? 'password');
+    // 凭 Cookie 登录的网页会话：续写 Cookie；Bearer 会话照旧返回新令牌
+    return this.session(u, req.authMethod ?? 'password', req.authVia === 'cookie' ? { req, res } : undefined);
   }
 
   @AllowNoRole()

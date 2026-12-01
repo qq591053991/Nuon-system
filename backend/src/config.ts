@@ -7,8 +7,13 @@ export const config = {
   port: Number(process.env.PORT || 8000),
   secretKey: process.env.SECRET_KEY || 'nuon-dev-secret-key-change-me-in-production-0123456789',
   tokenExpireMinutes: Number(process.env.TOKEN_EXPIRE_MINUTES || 720),
+  /** 登录 Cookie 的 Secure 标记：1 = 始终加（启用 HTTPS 后设置）、0 = 不加、未设置 = 按请求是否经 HTTPS 自动判断；运行时读取便于测试覆盖 */
+  get cookieSecure(): string {
+    return (process.env.COOKIE_SECURE || '').trim().toLowerCase();
+  },
   timezone: process.env.TZ_NAME || 'Asia/Shanghai',
-  corsOrigins: (process.env.CORS_ORIGINS || '*').split(',').filter(Boolean),
+  /** 允许跨域的前端地址（逗号分隔）；默认空 = 不开放跨域（前端与接口同域部署） */
+  corsOrigins: (process.env.CORS_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
   bcryptRounds: Number(process.env.BCRYPT_ROUNDS || 12),
   gs1CompanyPrefix: process.env.GS1_COMPANY_PREFIX || '697000000',
   /** 本公司信息（打印形式发票、采购订单、发货单抬头用） */

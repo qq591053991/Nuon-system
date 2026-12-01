@@ -10,9 +10,9 @@
 | # | 检查项 | 方法 / 标准 | 结果 |
 |---|---|---|---|
 | 1 | 服务器 | ≥ 4 核 / 8 GB / SSD；数据盘与系统盘分开；磁盘使用率告警阈值 80% | ☐ |
-| 2 | `.env` 已配置 | `DB_PASSWORD` 强密码（≥ 16 位随机）；`SECRET_KEY` ≥ 32 位随机（`openssl rand -hex 32`）；**`SEED_DEMO=0`**（正式环境不生成演示数据） | ☐ |
+| 2 | `.env` 已配置 | `DB_PASSWORD` 强密码（≥ 16 位随机）；`SECRET_KEY` ≥ 32 位随机（`openssl rand -hex 32`）；**`SEED_DEMO=0`**（默认值，正式环境不生成演示数据）。后端启动自检：`SECRET_KEY` 未设置/为示例值/少于 32 位、数据库密码为示例值、`CORS_ORIGINS=*`、`ENABLE_TEST_RESET=1` 时**拒绝启动**（`docker compose logs backend` 查看原因）；仍有账号用演示密码、演示读写器密钥未更换等会在启动日志中提醒 | ☐ |
 | 3 | 初始账号 | `SEED_DEMO=0` 时只创建 `admin`（初始密码取 `INITIAL_ADMIN_PASSWORD`，未设置则随机生成并打印在后端首次启动日志 `docker compose logs backend` 中），首次登录强制改密；登录后在“用户与角色 → 批量导入用户”用 Excel 一次建好全部员工账号（系统生成初始密码清单，员工首次登录须改密）。若曾用演示数据，用户页会提示“仍有 N 个账号使用公开演示密码”，须全部停用或重置 | ☐ |
-| 4 | HTTPS | 按 §2 配置证书，HTTP 自动跳转 HTTPS；`CORS_ORIGINS` 设为实际域名（不要用 `*`） | ☐ |
+| 4 | HTTPS | 按 §2 配置证书，HTTP 自动跳转 HTTPS；`.env` 设 `COOKIE_SECURE=1`（登录 Cookie 只经 HTTPS 发送）；`CORS_ORIGINS` 留空（前端与接口同域，默认不开放跨域；确需跨域时填具体域名，不能用 `*`） | ☐ |
 | 5 | 时间同步 | 按 §7 配置 NTP，`timedatectl` 显示 `System clock synchronized: yes`，时区 Asia/Shanghai | ☐ |
 | 6 | 数据库账号 | 按 §6 创建受限应用账号；应用不使用表属主/超级用户连接 | ☐ |
 | 7 | 备份 | `docker compose ps backup` 运行中；`./backups/db/` 已生成当天备份；异地同步已配置（§3.3） | ☐ |
@@ -75,6 +75,10 @@ server {
 - 证书：内网可用企业 CA 签发并把根证书下发到车间终端；有公网域名可用 Let's Encrypt（`certbot --nginx`，自动续期）。
 - 使用宿主机 Nginx 时，把 `.env` 中 `HTTP_PORT` 绑定到本机：在 `docker-compose.override.yml` 中写 `ports: ["127.0.0.1:8080:80"]`，避免绕过 HTTPS 直接访问。
 - 金蝶云星空地址 `KINGDEE_URL` 也应使用 `https://`。
+- 登录会话保存在 HttpOnly Cookie（`nuon_session`，SameSite=Strict，Path=/api），页面脚本读不到。启用 HTTPS 后在 `.env` 设 `COOKIE_SECURE=1`；
+  未设置时后端按 `X-Forwarded-Proto` 自动判断（前端容器的 Nginx 会沿用上面宿主机 Nginx 传来的 `https`）。
+  仍用 HTTP 访问时不要设 `COOKIE_SECURE=1`，否则浏览器不保存 Cookie、无法登录。
+- 工位终端的操作员（刷工牌）会话和其他接口客户端（RFID 中间件除外，它用读写器密钥）仍使用 `Authorization: Bearer` 令牌。
 
 ---
 

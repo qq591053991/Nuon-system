@@ -26,6 +26,7 @@ import type { Prisma, MaterialIssue, MaterialIssueLine, PurchaseOrder, Receipt, 
 import type { CurrentUser } from '../common/context';
 import { addDays, dateOnly, fmtDate, today } from '../common/dates';
 import { RateBook, bookingOf } from '../erp/currency';
+import { taxSnapshot } from '../erp/finance.service';
 import { BizError, NotFound } from '../common/errors';
 import { EPS, g, num, round, round2 } from '../common/num';
 import { lineAmount, MoneySum, poReceiptAmount } from '../common/money';
@@ -177,6 +178,7 @@ export class WmsService {
             no: await this.numbering.nextNo(tx, 'AP'), doc_type: 'AP', supplier_id: po.supplier_id, ref_type: 'RECEIPT', ref_no: rc.no,
             doc_date: today(), currency: po.currency, due_date: addDays(today(), sup ? sup.payment_terms_days : 30),
             amount: ap.value, ...bookingOf(await RateBook.load(tx), ap.value, po.currency, today()), // 记账汇率与本位币金额
+            ...taxSnapshot(sup, 'AP'), // 税率快照：之后改供应商税率不影响本单凭证
             status: 'OPEN', remark: `采购订单 ${po.no} 入库`, created_by: user.username,
           },
         });
@@ -438,6 +440,7 @@ export class WmsService {
             no: await this.numbering.nextNo(tx, 'AR'), doc_type: 'AR', customer_id: so.customer_id, ref_type: 'SHIPMENT', ref_no: sh.no,
             doc_date: today(), currency: so.currency, due_date: addDays(today(), cust ? cust.payment_terms_days : 30),
             amount: ar.value, ...bookingOf(await RateBook.load(tx), ar.value, so.currency, today()), // 记账汇率与本位币金额
+            ...taxSnapshot(cust, 'AR'), // 税率快照：之后改客户税率不影响本单凭证
             status: 'OPEN', remark: `销售订单 ${so.no} 发货`, created_by: user.username,
           },
         });
