@@ -80,14 +80,33 @@ function periodRange(q: Record<string, string>): { from: Date | null; to: Date |
   return { from: dateOnly(q.date_from), to: dateOnly(q.date_to) };
 }
 
+/** 税率来源：PARTNER = 主数据设定；EXPORT = 外币客户未设税率，按出口零税率；DEFAULT = 未设税率，按系统默认税率 */
+export type TaxRateSource = 'PARTNER' | 'EXPORT' | 'DEFAULT';
+type TaxPartner = { tax_rate?: Prisma.Decimal | number | null; currency?: string | null } | null | undefined;
+
 /**
- * 往来单位税率：取客户/供应商主数据的税率；未设时，外币结算的客户视为出口（零税率），其余用默认税率 DEFAULT_VAT_RATE（0.13）。
+ * 往来单位税率及来源：取客户/供应商主数据的税率；未设时，外币结算的客户视为出口（零税率），其余用默认税率 DEFAULT_VAT_RATE（0.13）。
  */
-export const taxRateOf = (p: { tax_rate?: Prisma.Decimal | number | null; currency?: string | null } | null | undefined, kind: 'AR' | 'AP' = 'AR'): number => {
-  if (p && p.tax_rate !== null && p.tax_rate !== undefined) return Number(p.tax_rate);
-  if (kind === 'AR' && p?.currency && p.currency.toUpperCase() !== config.baseCurrency) return 0;
-  return config.defaultVatRate;
-};
+export function taxSnapshot(p: TaxPartner, kind: 'AR' | 'AP' = 'AR'): { tax_rate: number; tax_rate_source: TaxRateSource } {
+  if (p && p.tax_rate !== null && p.tax_rate !== undefined) return { tax_rate: Number(p.tax_rate), tax_rate_source: 'PARTNER' };
+  if (kind === 'AR' && p?.currency && p.currency.toUpperCase() !== config.baseCurrency) return { tax_rate: 0, tax_rate_source: 'EXPORT' };
+  return { tax_rate: config.defaultVatRate, tax_rate_source: 'DEFAULT' };
+}
+
+/** 往来单位当前税率（按主数据现算；已生成的应收/应付单以单据上的税率快照为准，见 docTaxRate） */
+export const taxRateOf = (p: TaxPartner, kind: 'AR' | 'AP' = 'AR'): number => taxSnapshot(p, kind).tax_rate;
+
+/** 应收/应付单的税率：优先用单据生成时的快照（E-R3-3：改主数据不追溯改变历史凭证）；旧单据没有快照时按当前主数据计算 */
+export function docTaxRate(d: Pick<FinanceDoc, 'doc_type' | 'tax_rate' | 'tax_rate_source'> & { customer?: TaxPartner; supplier?: TaxPartner }): {
+  tax_rate: number;
+  tax_rate_source: TaxRateSource;
+  snapshot: boolean;
+} {
+  if (d.tax_rate !== null && d.tax_rate !== undefined) {
+    return { tax_rate: Number(d.tax_rate), tax_rate_source: (d.tax_rate_source as TaxRateSource) || 'PARTNER', snapshot: true };
+  }
+  return { ...(d.doc_type === 'AP' ? taxSnapshot(d.supplier, 'AP') : taxSnapshot(d.customer, 'AR')), snapshot: false };
+}
 
 /** 价税合计拆分：不含税 = 合计 ÷ (1 + 税率)（四舍五入到分），税额 = 合计 − 不含税 */
 export function splitTax(gross: number | null, rate: number): { net: number | null; tax: number | null } {
@@ -118,7 +137,8 @@ interface SettleInput {
   as_advance?: boolean;
 }
 
-type DocWithPartner = FinanceDoc & { customer: { name: string; code: string } | null; supplier: { name: string; code: string } | null };
+type PartnerRef = { name: string; code: string; tax_rate?: Prisma.Decimal | null; currency?: string | null };
+type DocWithPartner = FinanceDoc & { customer: PartnerRef | null; supplier: PartnerRef | null };
 
 @Injectable()
 export class FinanceService {
@@ -704,14 +724,23 @@ export class FinanceService {
       where: { doc_type: { in: ['AR', 'AP'] }, status: { not: 'VOID' }, doc_date: { gte: from, lte: to } },
       include: { customer: true, supplier: true }, orderBy: [{ doc_date: 'asc' }, { id: 'asc' }],
     })) as DocWithPartner[];
+    // 往来单位未在主数据设定税率、凭证按推定税率出的：每个单位提示一次，请财务确认
+    const assumed = new Map<string, { name: string; pct: string; source: TaxRateSource; nos: string[] }>();
     for (const d of docs) {
       const pt = partnerOf(d);
       const rate = d.exchange_rate?.toNumber() ?? null;
       const base = d.base_amount !== null ? money(d.base_amount) : null;
       if (base === null) warnings.push(`${d.no} 缺少 ${d.currency} 在 ${fmtDate(d.doc_date)} 的汇率，本位币金额为空，请先维护汇率`);
       const fc = money(d.amount);
-      const taxRate = d.doc_type === 'AR' ? taxRateOf((d as any).customer, 'AR') : taxRateOf((d as any).supplier, 'AP');
+      const tax = docTaxRate(d);
+      const taxRate = tax.tax_rate;
       const pct = `${Math.round(taxRate * 10000) / 100}%`;
+      if (tax.tax_rate_source !== 'PARTNER') {
+        const k = `${d.doc_type}-${pt.code ?? pt.name ?? ''}|${pct}`;
+        const a = assumed.get(k) ?? { name: `${d.doc_type === 'AP' ? '供应商' : '客户'} ${pt.name ?? pt.code ?? ''}`.trim(), pct, source: tax.tax_rate_source, nos: [] };
+        a.nos.push(d.no);
+        assumed.set(k, a);
+      }
       const summary = (d.doc_type === 'AR' ? `应收 ${d.no} ${pt.name ?? ''} 税率${pct} ${d.invoice_no ? `发票${d.invoice_no} ` : ''}${d.remark ?? ''}` : `应付 ${d.no} ${pt.name ?? ''} 税率${pct} ${d.remark ?? ''}`).trim();
       const b = splitTax(base, taxRate);
       const f = splitTax(fc, taxRate);
@@ -731,6 +760,12 @@ export class FinanceService {
                 { account: 'AP', partner: pt, currency: d.currency, rate, fc, credit: base, summary },
               ],
       });
+    }
+
+    for (const a of assumed.values()) {
+      const why = a.source === 'EXPORT' ? '外币结算，按出口零税率' : '按系统默认税率';
+      const nos = a.nos.length > 3 ? `${a.nos.slice(0, 3).join('、')} 等 ${a.nos.length} 张` : a.nos.join('、');
+      warnings.push(`${a.name} 的 ${nos} 没有主数据税率，${why} ${a.pct} 出凭证，请核对（以后的单据请先在客户/供应商资料中填写税率）`);
     }
 
     // 2) 收付款（按收付款单号合并为一张凭证）+ 3) 本期作废的以前期间收付款（红字冲销）

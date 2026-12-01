@@ -6,6 +6,7 @@ import { als, type CurrentUser } from '../common/context';
 import { PrismaService } from '../common/prisma.service';
 import { passwordChangeReason } from './password';
 import { PERMISSIONS, userPermissions } from './roles';
+import { isSafeMethod, isWebClient, readCookie, SESSION_COOKIE } from './session-cookie';
 
 export const PUBLIC_KEY = 'nuon:public';
 export const PERMS_KEY = 'nuon:perms';
@@ -39,6 +40,16 @@ export const mustChangePassword = (user: PwdState, amr?: string) => amr !== 'bad
 export const mustChangeMessage = (user: PwdState) =>
   passwordChangeReason(user) === 'INITIAL' ? '您的密码由管理员设置，须本人修改密码后才能继续使用系统' : '您的密码已过期，请先修改密码';
 
+/**
+ * 取本次请求的登录令牌：带 Authorization 头时只认该头（Bearer，工位操作员与接口客户端），否则用办公端会话 Cookie。
+ * via = 令牌来源，供解锁等接口决定是否续写 Cookie。
+ */
+export function requestToken(req: { headers: Record<string, any> }): { token: string; via: 'bearer' | 'cookie' } {
+  const auth = req.headers.authorization;
+  if (auth !== undefined) return { token: typeof auth === 'string' && auth.startsWith('Bearer ') ? auth.slice(7).trim() : '', via: 'bearer' };
+  return { token: readCookie(req.headers.cookie, SESSION_COOKIE) ?? '', via: 'cookie' };
+}
+
 /** 全局守卫：JWT 认证 + 密码有效期 + 权限点校验；把当前用户放入请求上下文（供审计追踪使用） */
 @Injectable()
 export class AuthGuard implements CanActivate {
@@ -48,9 +59,13 @@ export class AuthGuard implements CanActivate {
     const targets = [ctx.getHandler(), ctx.getClass()];
     if (this.reflector.getAllAndOverride<boolean>(PUBLIC_KEY, targets)) return true;
     const req = ctx.switchToHttp().getRequest();
-    const auth: string = req.headers.authorization || '';
-    const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+    const { token, via } = requestToken(req);
     if (!token) throw new HttpException({ detail: '未登录' }, 401);
+    // 防跨站请求伪造：凭 Cookie 认证的写请求必须来自本系统网页（带 X-Nuon-Client: web）
+    if (via === 'cookie' && !isSafeMethod(req.method) && !isWebClient(req)) {
+      throw new HttpException({ detail: '请求缺少客户端标识，已拒绝（防跨站请求伪造）。请刷新页面后重试' }, 403);
+    }
+    req.authVia = via;
     let payload: TokenPayload;
     try {
       payload = await this.jwt.verifyAsync<TokenPayload>(token);

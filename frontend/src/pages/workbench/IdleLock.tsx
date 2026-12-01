@@ -9,7 +9,7 @@
 import { Alert, Avatar, Button, Input, Modal, Segmented, Space, Typography, type InputRef } from 'antd';
 import { ClockCircleOutlined, IdcardOutlined, LockOutlined, UserOutlined } from '@ant-design/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { post, TOKEN_KEY } from '../../api/http';
+import { post } from '../../api/http';
 import { useAuth } from '../../auth';
 
 const ACTIVITY_KEY = 'nuon_last_activity';
@@ -174,12 +174,8 @@ function LockScreen({ onUnlocked, onSwitch }: { onUnlocked: () => void; onSwitch
     setBusy(true);
     setError(null);
     try {
-      const r = await post<{ access_token: string }>('/auth/unlock', body, true);
-      try {
-        localStorage.setItem(TOKEN_KEY, r.access_token);
-      } catch {
-        /* ignore */
-      }
+      // 解锁成功后服务端续写 HttpOnly 会话 Cookie（新的有效期），页面无需保存令牌
+      await post('/auth/unlock', body, true);
       setPassword('');
       setPin('');
       onUnlocked();

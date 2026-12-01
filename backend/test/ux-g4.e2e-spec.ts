@@ -319,7 +319,9 @@ describe('财务', () => {
     const period = fmtDate(today())!.slice(0, 7);
     let v = await api.as('finance').ok('get', '/api/finance/voucher', { period });
     expect(v.debit_total).toBe(v.credit_total);
-    expect(v.warnings).toEqual([]);
+    // 基础数据的供应商没设税率：只有“没有主数据税率、按默认税率出凭证”的核对提示（E-R3-3），没有缺汇率等其他警告
+    expect(v.warnings.filter((w: string) => !w.includes('没有主数据税率'))).toEqual([]);
+    expect(v.warnings.filter((w: string) => w.includes('没有主数据税率'))).toHaveLength(1);
     const pay = v.items.filter((x: any) => x.summary.startsWith('付款'));
     expect(pay.map((x: any) => [x.account_code, x.debit, x.credit])).toEqual([
       ['1002', 0, 2556], ['2202', 2485, 0], ['6603.02', 36, 0], ['6603.03', 35, 0],

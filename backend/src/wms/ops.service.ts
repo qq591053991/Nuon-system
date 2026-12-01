@@ -412,6 +412,7 @@ export class WmsOpsService {
           no: await this.numbering.nextNo(tx, 'AR'), doc_type: 'AR', customer_id: ar.customer_id, ref_type: 'SHIPMENT', ref_no: sh.no, doc_date: today(),
           currency: ar.currency, due_date: today(), amount: -num(ar.amount), exchange_rate: ar.exchange_rate,
           base_amount: ar.base_amount === null ? null : -num(ar.base_amount), status: 'OPEN',
+          tax_rate: ar.tax_rate, tax_rate_source: ar.tax_rate_source, // 红字单沿用原应收的税率，保证冲销分录与原分录相抵
           remark: `发货单 ${sh.no} 冲销，红字冲减应收 ${ar.no}：${reason}`, created_by: user.username,
         },
       });

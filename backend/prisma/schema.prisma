@@ -630,6 +630,11 @@ model FinanceDoc {
   invoice_no   String?   @db.VarChar(64) // 发票号
   invoice_date DateTime? @db.Date // 开票日期
 
+  /// 税率快照（应收/应付单生成时按往来单位主数据确定；之后修改主数据不影响已生成的单据，凭证按此出）。空 = 旧单据，凭证按当前主数据计算
+  tax_rate        Decimal? @db.Decimal(6, 4)
+  /// 税率来源：PARTNER = 主数据设定；EXPORT = 外币客户未设税率，按出口零税率；DEFAULT = 未设税率，按系统默认税率
+  tax_rate_source String?  @db.VarChar(16)
+
   @@map("fin_doc")
 }
 

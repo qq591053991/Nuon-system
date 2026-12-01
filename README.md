@@ -68,10 +68,13 @@ flowchart LR
 ### 方式一：Docker 一键部署（推荐）
 
 ```bash
-cp .env.example .env          # 修改数据库密码、SECRET_KEY
+cp .env.example .env          # 必须修改数据库密码 DB_PASSWORD、SECRET_KEY（仍为示例值时后端拒绝启动）
+                              # 演示服务器另设 SEED_DEMO=1（生成演示账号和演示数据）；正式环境保持 0
 docker compose up -d --build
 # 浏览器打开 http://<服务器IP>:8080
 ```
+
+上线前按 [docs/operations.md](docs/operations.md) 的部署检查清单逐项确认（HTTPS、备份、数据库账号、时间同步等）。
 
 ### 方式二：本地开发
 

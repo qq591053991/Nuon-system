@@ -115,10 +115,10 @@ describe('E-N3 金蝶凭证拆分增值税', () => {
     expect(of('AR-T2')).toEqual([['1122', 710, 0, 100], ['6001', 0, 710, 100]]); // 出口零税率，不出税额分录
     expect(v.items.every((x: any) => x.maker === '钱财务')).toBe(true);
     expect(v.items.find((x: any) => x.biz_no === 'AR-T1').summary).toContain('税率13% 发票FP001');
-    // 供应商设 6% 税率
+    // 供应商改设 6% 税率：已生成的应付单按生成时的税率快照（13%）出凭证，不追溯改变（E-R3-3，见 golive-guards 用例）
     await api.as('engineer').ok('put', `/api/suppliers/${sup.id}`, { tax_rate: 0.06 });
     const v2 = await api.as('finance').ok('get', '/api/finance/voucher', { period });
-    expect(v2.items.filter((x: any) => x.biz_no === ap.biz_no).map((x: any) => [x.account_code, x.debit, x.credit])).toEqual([['1403', 330.19, 0], ['2221.01.01', 19.81, 0], ['2202', 0, 350]]);
+    expect(v2.items.filter((x: any) => x.biz_no === ap.biz_no).map((x: any) => [x.account_code, x.debit, x.credit])).toEqual([['1403', 309.73, 0], ['2221.01.01', 40.27, 0], ['2202', 0, 350]]);
     // E-28 发票号、收款银行账户；E-N10 流水显示银行到账与预收
     const ar = await db.base.financeDoc.findFirstOrThrow({ where: { no: 'AR-T1' } });
     const inv = await api.as('finance').ok('put', `/api/finance/docs/${ar.id}/invoice`, { invoice_no: 'FP-2026-0001', invoice_date: d(0) });
