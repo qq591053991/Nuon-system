@@ -161,6 +161,7 @@ DATABASE_URL=postgresql://user:pwd@localhost:5432/nuon_test npm test
 - 测试仪器联网自动采集（光谱辐照度计、安规测试仪 RS232/LAN 读数，免手工录入）
 - 标签打印（UDI 二维码 GS1 DataMatrix、彩盒/外箱标签）；RFID 打印机直接写芯片（目前打印页印 EPC 供核对）
 - 仓库 RFID 现场联调：按 docs/hardware-integration.md 第九节选型、实物测标签（湿敏料盘防潮袋须抗金属标签或贴外箱），中间件对接 `POST /api/rfid/readings`
+- 物料版本管理（物料版本 + ECN 单 + 按版本收货/领料/冻结/追溯），方案稿见 [docs/material-revision.md](docs/material-revision.md)
 - 供应商门户（送货预约、来料证书上传）、客户门户（订单进度、DHR/COC 下载）
 - 金蝶财务凭证对接（保留金蝶总账，业务全部在本系统）
 - 计算机化系统验证（CSV：IQ/OQ/PQ）文档包
